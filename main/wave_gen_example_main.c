@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include <inttypes.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -27,8 +28,8 @@
     7 us 是安全的间隔，不会触发看门狗。不需要自定义。
 */
 
-#define TIMER_INTR_US          7                                    // 每个ISR间隔的执行时间（微秒）
-#define POINT_ARR_LEN          10000                                // 点数组长度（优化内存使用）
+#define TIMER_INTR_US          250                                  // 每个ISR间隔的执行时间（微秒）- 0.2Hz波形需要250微秒间隔
+#define POINT_ARR_LEN          20000                                // 点数组长度（0.2Hz波形一个周期20000个点，绝对平滑）
 #define AMP_DAC                255                                  // DAC电压幅度。超过256将导致dac_output_voltage()输出0。
 #define VDD                    3300                                 // VDD为3.3V，3300mV
 #define CONST_PERIOD_2_PI      6.2832                               // 2π常数
@@ -61,8 +62,18 @@ static bool IRAM_ATTR on_dac1_timer_alarm_cb(gptimer_handle_t timer, const gptim
     if (g_dac1_index >= OUTPUT_POINT_NUM) {
         g_dac1_index = 0;
     }
-    dac_output_voltage(DAC1_CHAN, *(head + g_dac1_index));
+    int dac_value = *(head + g_dac1_index);
+    dac_output_voltage(DAC1_CHAN, dac_value);
+
     g_dac1_index++;
+
+    // 每5000个点（1.25秒）打印一次调试信息，便于观察完整周期
+    static int debug_counter = 0;
+    if (++debug_counter >= 5000) {
+        debug_counter = 0;
+        ESP_DRAM_LOGI(TAG, "DAC1输出: 索引=%d/%d, 值=%d", g_dac1_index, OUTPUT_POINT_NUM, dac_value);
+    }
+
     return false;
 }
 
@@ -171,10 +182,16 @@ void app_main(void)
 
     // 初始化DAC1（信号发生器）
     g_dac1_index = 0;
+    ESP_LOGI(TAG, "正在使能DAC1通道 %d (GPIO25)", DAC1_CHAN);
     ESP_ERROR_CHECK(dac_output_enable(DAC1_CHAN));
 
     // 初始化DAC2（电压复现）
+    ESP_LOGI(TAG, "正在使能DAC2通道 %d (GPIO26)", DAC2_CHAN);
     ESP_ERROR_CHECK(dac_output_enable(DAC2_CHAN));
+
+    // 测试DAC输出一个固定值
+    ESP_LOGI(TAG, "测试DAC1输出固定值 128");
+    dac_output_voltage(DAC1_CHAN, 128); // 应该输出约1.65V
 
     // 初始化UART
     ESP_ERROR_CHECK(uart_init());
@@ -212,14 +229,32 @@ void app_main(void)
 
     ESP_LOGI(TAG, "系统初始化完成，开始运行...");
 
-    // 主循环：定期记录DAC1电压
+    // 主循环：简单的延时循环，避免任务看门狗超时
+    static uint8_t test_dac_value = 0;
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(100)); // 100ms间隔
+        vTaskDelay(pdMS_TO_TICKS(2000)); // 2秒延时
+
+        // 每2秒改变一次DAC值进行测试
+        test_dac_value = (test_dac_value + 64) % 256; // 0->64->128->192->0...
+        dac_output_voltage(DAC1_CHAN, test_dac_value);
+
+        ESP_LOGI(TAG, "测试DAC输出: 值=%d, 预期电压≈%.2fV",
+                 test_dac_value, (float)test_dac_value * 3.3f / 255.0f);
 
 #if CONFIG_EXAMPLE_LOG_VOLTAGE
+        // 记录DAC1电压
         if (g_dac1_index < OUTPUT_POINT_NUM) {
             ESP_LOGI(TAG, "DAC1 输出电压(mV): %d", dac1_volt_val[g_dac1_index]);
         }
 #endif
+
+        // 定期打印系统状态
+        static uint32_t counter = 0;
+        counter += 2; // 因为延时2秒
+        if (counter % 10 == 0) {  // 每10秒打印一次
+            ESP_LOGI(TAG, "系统运行正常 - 已运行%" PRIu32 "秒", counter);
+            ESP_LOGI(TAG, "DAC1索引: %d/%d, UART数据: %d",
+                     g_dac1_index, OUTPUT_POINT_NUM, g_uart_data);
+        }
     }
 }

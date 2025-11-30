@@ -106,7 +106,7 @@ menu "Example Configuration"
 
     config EXAMPLE_UART_BAUD_RATE
         int "UART Baud Rate"
-        default 115200
+        default 19200
         range 9600 115200
         help
             UART communication baud rate for data collection.
